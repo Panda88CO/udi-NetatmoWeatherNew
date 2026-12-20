@@ -9,3 +9,4 @@ client_SEC.txt
 tfiles.py
 TestStuff/oauthDev.py
 TestStuff/oauthTest.py
+.watchdog_restarts.json

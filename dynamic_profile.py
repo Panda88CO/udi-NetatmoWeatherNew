@@ -174,6 +174,7 @@ def build_profile_definition(temp_unit: str = "C") -> dict:
                 "accepts": [
                     {"id": "UPDATE", "name": "Force Update"},
                     {"id": "TESTCON", "name": "Test Connection"},
+                    {"id": "RESTART", "name": "Restart Plugin"},
                 ],
                 "sends": [
                     {"id": "DON", "name": "Heartbeat On"},

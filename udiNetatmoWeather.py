@@ -29,13 +29,14 @@ except ImportError:
 import os
 import shutil
 import dynamic_profile
+from NetatmoOauth import NetatmoWatchdogMixin
 from NetatmoWeather import NetatmoWeather
 from udiNetatmoWeatherMain import udiNetatmoWeatherMain
 
-version = '1.2.0'
+version = '1.2.1'
 
 
-class NetatmoController(udi_interface.Node):
+class NetatmoController(udi_interface.Node, NetatmoWatchdogMixin):
     def __init__(self, polyglot, primary, address, name):
         logging.debug('NetatmoController Initializing')
         logging.setLevel(10)
@@ -63,11 +64,15 @@ class NetatmoController(udi_interface.Node):
         self.webhook_registered = False
         self.Notices = Custom(self.poly, 'notices')
         self.n_queue = []
+        self.home_ids = {}
         self.homes_list = []
 
         self.msg_queue = Queue()
         self.stop_processing_messages = False
+        self._worker_loop_ts = time.monotonic()
+        self._last_pg3_activity_ts = time.monotonic()
         self.message_thread = Thread(target=self.process_message, daemon=True)
+        self._init_watchdog_state()
 
         self.poly.subscribe(self.poly.STOP, self.stopHandler)
         self.poly.subscribe(self.poly.START, self.start, address)
@@ -133,8 +138,14 @@ class NetatmoController(udi_interface.Node):
             if hasattr(self.myNetatmo, 'authendicated') and self.myNetatmo.authendicated():
                 current = self.myNetatmo.get_webhooks()
                 logging.info(f'[WEBHOOK TEST] Netatmo GET /webhooks/v1/ result: {current}')
-                # If explicit force re-register is requested or webhooks list is empty
-                if param == 'force' or not (isinstance(current, dict) and current.get('body')):
+                expected_url = self.myNetatmo.get_webhook_url()
+                body_list = current.get('body') if isinstance(current, dict) else None
+                has_matching_webhook = isinstance(body_list, list) and any(
+                    isinstance(wh, dict) and wh.get('url') == expected_url
+                    for wh in body_list
+                )
+                # Re-register when forced, empty, or pointing to a different URL
+                if param == 'force' or not has_matching_webhook:
                     logging.info('[WEBHOOK TEST] Re-establishing user-level webhook registration on Netatmo...')
                     self.webhook_registered = self.myNetatmo.add_webhook(force=True)
 
@@ -191,6 +202,7 @@ class NetatmoController(udi_interface.Node):
         if data is None:
             logging.warning('[WEBHOOK] Received None data in webhook callback')
             return
+        self._last_pg3_activity_ts = time.monotonic()
 
         headers = data.get('headers', {}) if isinstance(data, dict) else {}
         user_agent = headers.get('user-agent', 'Unknown')
@@ -240,10 +252,12 @@ class NetatmoController(udi_interface.Node):
     def process_message(self):
         logging.info('Starting Netatmo webhook message processor')
         while not self.stop_processing_messages:
+            self._worker_loop_ts = time.monotonic()
             try:
                 message = self.msg_queue.get(timeout=5)
                 if message is not None:
                     self._handle_webhook_message(message)
+                    self._worker_loop_ts = time.monotonic()
             except Empty:
                 continue
             except Exception as e:
@@ -350,13 +364,27 @@ class NetatmoController(udi_interface.Node):
             logging.debug('Waiting for config to complete {} {} {}'.format(self.configDone, self.myNetatmo.customParamsDone(), self.myNetatmo.customNsDone()))
 
         while not self.myNetatmo.authendicated():
-            logging.warning('Access token is not yet available. Please authenticate.')
-            self.poly.Notices['auth'] = 'Please initiate authentication'
+            self._last_pg3_activity_ts = time.monotonic()
+            if self.myNetatmo.needs_oauth_credentials():
+                logging.error(
+                    'OAuth client_id/client_secret are missing or placeholders. '
+                    'Configure real OAuth credentials in the PG3 Store or add valid '
+                    'clientID and clientSecret in Custom Configuration Parameters, save, and restart.'
+                )
+                self.myNetatmo.refresh_credential_notice()
+            else:
+                logging.warning('Access token is not yet available. Please authenticate.')
+                if 'client' in self.poly.Notices:
+                    self.poly.Notices.delete('client')
+                if 'auth' not in self.poly.Notices:
+                    self.poly.Notices['auth'] = 'Please initiate authentication'
             time.sleep(5)
 
         time.sleep(1)
         if 'auth' in self.poly.Notices:
             self.poly.Notices.delete('auth')
+        if 'client' in self.poly.Notices:
+            self.poly.Notices.delete('client')
 
         self.home_ids = self.myNetatmo.get_homes()
         if not self.home_ids:
@@ -394,6 +422,7 @@ class NetatmoController(udi_interface.Node):
 
         if not self.message_thread.is_alive():
             self.message_thread.start()
+        self._start_watchdog()
 
     def addNodes(self):
         logging.info('Adding selected weather stations')
@@ -485,7 +514,12 @@ class NetatmoController(udi_interface.Node):
 
         try:
             logging.info(f"Publishing dynamic JSON profile for TEMP_UNIT={self.myNetatmo.temp_unit}")
-            update_json_profile(profile, {"waitResponse": wait_response})
+            res = update_json_profile(profile, {"waitResponse": wait_response})
+            if isinstance(res, dict) and res.get("error"):
+                msg = res.get("message", res)
+                logging.error(f"[_publish_profile] Dynamic profile update rejected by PG3x: {msg}")
+                self.poly.Notices["profile"] = f"Dynamic profile publish failed: {msg}"
+                return
             self._last_published_profile = profile
             self._profile_loaded = True
             self._pending_profile_publish = False
@@ -493,7 +527,12 @@ class NetatmoController(udi_interface.Node):
             if self.poly.Notices.get("profile"):
                 self.poly.Notices.delete("profile")
         except TypeError:
-            update_json_profile(profile)
+            res = update_json_profile(profile)
+            if isinstance(res, dict) and res.get("error"):
+                msg = res.get("message", res)
+                logging.error(f"[_publish_profile] Dynamic profile update rejected by PG3x: {msg}")
+                self.poly.Notices["profile"] = f"Dynamic profile publish failed: {msg}"
+                return
             self._last_published_profile = profile
             self._profile_loaded = True
             self._pending_profile_publish = False
@@ -514,7 +553,11 @@ class NetatmoController(udi_interface.Node):
 
     def configDoneHandler(self):
         # We use this to discover devices, or ask to authenticate if user has not already done so
-        if self.myNetatmo.customParamsDone() and 'client' in self.poly.Notices:
+        if (
+            self.myNetatmo.customParamsDone()
+            and not self.myNetatmo.needs_oauth_credentials()
+            and 'client' in self.poly.Notices
+        ):
             self.poly.Notices.delete('client')
         logging.info('configDoneHandler called')
         self.nodes_in_db = self.poly.getNodesFromDb()
@@ -525,54 +568,75 @@ class NetatmoController(udi_interface.Node):
         if self._pending_profile_publish or self._controller_node_added or self._started:
             self._maybe_load_profile("CONFIGDONE")
 
+    def _recover_homes_if_needed(self) -> bool:
+        if self.home_ids:
+            return False
+        logging.info('No Netatmo homes discovered yet; retrying home discovery...')
+        self.home_ids = self.myNetatmo.get_homes()
+        if not self.home_ids:
+            return False
+        self.node.setDriver('ST', 1, True, True)
+        self.addNodes()
+        if self.webhookSuccess != 'Success':
+            self.webhook_test()
+        if not self.webhook_registered:
+            self.webhook_registered = self.myNetatmo.add_webhook()
+        self.node.setDriver('GV29', 1 if (self.webhook_registered and self.webhookSuccess == 'Success') else 0, True, True)
+        return True
+
     def systemPoll(self, polltype):
+        self._last_pg3_activity_ts = time.monotonic()
         if self.nodeDefineDone:
-            logging.info('System Poll executing: {}'.format(polltype))
-            nodes = self.poly.nodes()
+            self._mark_poll_start(polltype)
             try:
-                if 'longPoll' in polltype:
-                    # Keep token current and refresh cloud daily min/max/trend values
-                    self.myNetatmo.authendicated()
-                    if not self.home_ids:
-                        self.home_ids = self.myNetatmo.get_homes()
-                        if self.home_ids:
-                            self.node.setDriver('ST', 1, True, True)
-                            self.addNodes()
-                            nodes = self.poly.nodes()
-                    if self.webhookSuccess != 'Success':
-                        self.webhook_test()
-                    if not self.webhook_registered:
-                        self.webhook_registered = self.myNetatmo.add_webhook()
-                    self.node.setDriver('GV29', 1 if (self.webhook_registered and self.webhookSuccess == 'Success') else 0, True, True)
-                    for home in self.homes_list:
-                        self.myNetatmo.update_weather_info_cloud(home)
-                        self.myNetatmo.update_weather_info_instant(home)
-                    if self.homes_list:
-                        self.node.setDriver('GV28', int(time.time()), True, True, 151)
+                logging.info('System Poll executing: {}'.format(polltype))
+                nodes = self.poly.nodes()
+                try:
+                    if not self.home_ids and self._recover_homes_if_needed():
+                        nodes = self.poly.nodes()
+                    if 'longPoll' in polltype:
+                        # Keep token current and refresh cloud daily min/max/trend values
+                        self.myNetatmo.authendicated()
+                        if self.webhookSuccess != 'Success':
+                            self.webhook_test()
+                        if not self.webhook_registered:
+                            self.webhook_registered = self.myNetatmo.add_webhook()
+                        self.node.setDriver('GV29', 1 if (self.webhook_registered and self.webhookSuccess == 'Success') else 0, True, True)
+                        for home in self.homes_list:
+                            self.myNetatmo.update_weather_info_cloud(home)
+                            self.myNetatmo.update_weather_info_instant(home)
+                        if self.homes_list:
+                            self.node.setDriver('GV28', int(time.time()), True, True, 151)
 
-                    for nde in nodes:
-                        if nde.address != 'controller':  # but not the setup node
-                            logging.debug('updating node {} data'.format(nde))
-                            nde.updateISYdrivers()
+                        for nde in nodes:
+                            if nde.address != 'controller':  # but not the setup node
+                                logging.debug('updating node {} data'.format(nde))
+                                nde.updateISYdrivers()
 
-                if 'shortPoll' in polltype:
-                    self.heartbeat()
-                    for home in self.homes_list:
-                        self.myNetatmo.update_weather_info_instant(home)
-                    if self.homes_list:
-                        self.node.setDriver('GV28', int(time.time()), True, True, 151)
-                    for nde in nodes:
-                        if nde.address != 'controller':  # but not the setup node
-                            logging.debug('updating node {} data'.format(nde))
-                            nde.updateISYdrivers()
-            except Exception as e:
-                logging.error('Exeption occcured : {}'.format(e))
+                    if 'shortPoll' in polltype:
+                        self.heartbeat()
+                        for home in self.homes_list:
+                            self.myNetatmo.update_weather_info_instant(home)
+                        if self.homes_list:
+                            self.node.setDriver('GV28', int(time.time()), True, True, 151)
+                        for nde in nodes:
+                            if nde.address != 'controller':  # but not the setup node
+                                logging.debug('updating node {} data'.format(nde))
+                                nde.updateISYdrivers()
+                except Exception as e:
+                    logging.error('Exeption occcured : {}'.format(e))
+            finally:
+                self._mark_poll_end()
         else:
             logging.info('System Poll - Waiting for all nodes to be added')
 
     def stopHandler(self):
         logging.info('Stop handler called')
+        self._stop_watchdog()
         self.stop_processing_messages = True
+        if self.webhookTimer is not None:
+            self.webhookTimer.cancel()
+            self.webhookTimer = None
         self.node.setDriver('GV29', 0, True, True)
         # Set nodes offline
         for node in self.poly.nodes():
@@ -585,6 +649,8 @@ class NetatmoController(udi_interface.Node):
             logging.info('update executing')
             nodes = self.poly.nodes()
             try:
+                if not self.home_ids and self._recover_homes_if_needed():
+                    nodes = self.poly.nodes()
                 for home in self.homes_list:
                     self.myNetatmo.update_weather_info_cloud(home)
                     self.myNetatmo.update_weather_info_instant(home)
@@ -607,6 +673,7 @@ class NetatmoController(udi_interface.Node):
     commands = {
         'UPDATE': update,
         'TESTCON': webhook_test,
+        'RESTART': NetatmoWatchdogMixin.restart,
     }
 
 

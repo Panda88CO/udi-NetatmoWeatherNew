@@ -71,6 +71,12 @@ The settings and drivers for this node are:
 # Release Notes
 Code originally based on the NetatmoWeather node server and updated for OAuth2 and Netatmo Webhooks.
 
+- 1.2.1 12/20/2026
+   - Fixed Netatmo webhook registration when an old/different webhook URL is already registered (replaces mismatched URL via `PUT /webhooks/v1/` or drop + re-register instead of treating `HTTP 409` as success, and checks exact URL match during `webhook_test`)
+   - Added early return on successful `DELETE /webhooks/v1/` and graceful HTTP `406` handling in `drop_webhook()`
+   - Fixed `customParamsHandler` vs `customNsHandler` (`oauth`) startup ordering race, preserved `cloudlink`, surfaced explicit PG3 notice/error logging for placeholder `client_id`/`client_secret`, and redacted credentials/tokens from logs
+   - Added Controller **Restart Plugin** (`RESTART`) command (`threading.Timer(2.0, ...)` → `poly.restart()` with `os.execv` fallback) and webhook-safe **Watchdog Timer** (`NetatmoWatchdogMixin`) with `WATCHDOG_TIMEOUT` override (`0` = disabled) and 3/hour anti-bootloop protection
+   - Added automatic home discovery and webhook recovery on `shortPoll`, `longPoll`, and `UPDATE` if network/DNS was unavailable at boot, and checked `updateJsonProfile` error responses
 - 1.2.0 11/06/2026
    - Migrated to true Dynamic JSON Profiles (`updateJsonProfile()`) matching the pattern in `udi-kidde` and `udi-broadlink`; static XML profile files removed entirely
    - Dynamically generated single-unit `TEMPERATURE` editor range (F: uom 17 / C: uom 4) with no multi-unit ambiguity or `uom="25"` fallback
