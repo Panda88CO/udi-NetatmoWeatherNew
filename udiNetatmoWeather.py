@@ -57,7 +57,6 @@ class NetatmoController(udi_interface.Node, NetatmoWatchdogMixin):
         self.temp_unit = 0
         self.nodes_in_db = []
         self.myNetatmo = NetatmoWeather(self.poly)
-        self.hb = 0
         self.webhookTestTimeoutSeconds = 5
         self.webhookSuccess = 'Unknown'
         self.webhookTimer = None
@@ -66,6 +65,8 @@ class NetatmoController(udi_interface.Node, NetatmoWatchdogMixin):
         self.n_queue = []
         self.home_ids = {}
         self.homes_list = []
+        self._home_last_webhook_ts = {}
+        self._home_init_ts = {}
 
         self.msg_queue = Queue()
         self.stop_processing_messages = False
@@ -268,6 +269,10 @@ class NetatmoController(udi_interface.Node, NetatmoWatchdogMixin):
         self.node.setDriver('GV29', 1, True, True)
         updated_homes = self.myNetatmo.process_webhook_data(payload)
         logging.info(f'[WEBHOOK WORKER] process_webhook_data returned updated homes: {updated_homes}')
+        if updated_homes:
+            now_mono = time.monotonic()
+            for h_id in updated_homes:
+                self._home_last_webhook_ts[h_id] = now_mono
         if self.nodeDefineDone and updated_homes:
             now_ts = int(time.time())
             self.node.setDriver('GV28', now_ts, True, True, 151)
@@ -315,18 +320,6 @@ class NetatmoController(udi_interface.Node, NetatmoWatchdogMixin):
             return(1)
         elif tempStr.capitalize()[:1] == 'C':
             return(0)
-   
-    def heartbeat(self):
-        logging.debug('heartbeat: ' + str(self.hb))
-        self.node.setDriver('ST', 1)
-        if self.hb == 0:
-            self.reportCmd('DON',2)
-            self.hb = 1
-        else:
-            self.reportCmd('DOF',2)
-            self.hb = 0
-
-        
 
     def start(self):
         logging.info('Executing start')
@@ -453,9 +446,11 @@ class NetatmoController(udi_interface.Node, NetatmoWatchdogMixin):
                     any_module_enabled = True
                     if tmp_module['home'] not in self.homes_list:
                         self.homes_list.append(tmp_module['home'])
-                        self.myNetatmo.update_weather_info_cloud(home)
-                        self.myNetatmo.update_weather_info_instant(home)
-                        self.node.setDriver('GV28', int(time.time()), True, True, 151)
+                        cloud_ok = self.myNetatmo.update_weather_info_cloud(home)
+                        inst_ok = self.myNetatmo.update_weather_info_instant(home)
+                        self._home_init_ts[home] = time.monotonic()
+                        if cloud_ok or inst_ok:
+                            self.node.setDriver('GV28', int(time.time()), True, True, 151)
 
                     logging.debug('Names: {}, Addresses {} info {}'.format(node_name, node_address, tmp_module))
                     udiNetatmoWeatherMain(self.poly, node_address, node_address, node_name, self.myNetatmo, tmp_module)
@@ -584,45 +579,66 @@ class NetatmoController(udi_interface.Node, NetatmoWatchdogMixin):
         self.node.setDriver('GV29', 1 if (self.webhook_registered and self.webhookSuccess == 'Success') else 0, True, True)
         return True
 
+    def _needs_instant_poll(self, home_id: str, now_mono: float = None):
+        """Return (should_poll, reason) for falling back to /homestatus polling."""
+        if now_mono is None:
+            now_mono = time.monotonic()
+        if not (self.webhook_registered and self.webhookSuccess == 'Success'):
+            return True, 'webhook not active'
+
+        long_poll = self._get_pg3_long_poll()
+        stale_threshold = max(long_poll - 60, 600) if long_poll > 0 else 900
+        last_wh = self._home_last_webhook_ts.get(home_id)
+        if last_wh is not None:
+            elapsed = now_mono - last_wh
+            if elapsed <= stale_threshold:
+                return False, f'recent webhook data {int(elapsed)}s ago'
+            return True, f'no webhook data for {int(elapsed)}s (threshold {int(stale_threshold)}s)'
+
+        init_ts = self._home_init_ts.get(home_id, self._watchdog_started_ts)
+        elapsed = now_mono - init_ts
+        if elapsed <= stale_threshold:
+            return False, f'awaiting initial webhook data ({int(elapsed)}s/{int(stale_threshold)}s)'
+        return True, f'no webhook data received since startup ({int(elapsed)}s elapsed)'
+
     def systemPoll(self, polltype):
         self._last_pg3_activity_ts = time.monotonic()
+        if 'longPoll' not in polltype:
+            return
         if self.nodeDefineDone:
             self._mark_poll_start(polltype)
             try:
                 logging.info('System Poll executing: {}'.format(polltype))
+                self.node.setDriver('ST', 1)
                 nodes = self.poly.nodes()
                 try:
                     if not self.home_ids and self._recover_homes_if_needed():
                         nodes = self.poly.nodes()
-                    if 'longPoll' in polltype:
-                        # Keep token current and refresh cloud daily min/max/trend values
-                        self.myNetatmo.authendicated()
-                        if self.webhookSuccess != 'Success':
-                            self.webhook_test()
-                        if not self.webhook_registered:
-                            self.webhook_registered = self.myNetatmo.add_webhook()
-                        self.node.setDriver('GV29', 1 if (self.webhook_registered and self.webhookSuccess == 'Success') else 0, True, True)
-                        for home in self.homes_list:
-                            self.myNetatmo.update_weather_info_cloud(home)
-                            self.myNetatmo.update_weather_info_instant(home)
-                        if self.homes_list:
-                            self.node.setDriver('GV28', int(time.time()), True, True, 151)
+                    # Keep token current and refresh cloud daily min/max/trend values
+                    self.myNetatmo.authendicated()
+                    if self.webhookSuccess != 'Success':
+                        self.webhook_test()
+                    if not self.webhook_registered:
+                        self.webhook_registered = self.myNetatmo.add_webhook()
+                    self.node.setDriver('GV29', 1 if (self.webhook_registered and self.webhookSuccess == 'Success') else 0, True, True)
+                    updated_any = False
+                    for home in self.homes_list:
+                        if self.myNetatmo.update_weather_info_cloud(home):
+                            updated_any = True
+                        needs_poll, reason = self._needs_instant_poll(home)
+                        if needs_poll:
+                            logging.info(f'[LONGPOLL] Polling /homestatus for home {home} ({reason})')
+                            if self.myNetatmo.update_weather_info_instant(home):
+                                updated_any = True
+                        else:
+                            logging.debug(f'[LONGPOLL] Skipping /homestatus poll for home {home} ({reason})')
+                    if updated_any:
+                        self.node.setDriver('GV28', int(time.time()), True, True, 151)
 
-                        for nde in nodes:
-                            if nde.address != 'controller':  # but not the setup node
-                                logging.debug('updating node {} data'.format(nde))
-                                nde.updateISYdrivers()
-
-                    if 'shortPoll' in polltype:
-                        self.heartbeat()
-                        for home in self.homes_list:
-                            self.myNetatmo.update_weather_info_instant(home)
-                        if self.homes_list:
-                            self.node.setDriver('GV28', int(time.time()), True, True, 151)
-                        for nde in nodes:
-                            if nde.address != 'controller':  # but not the setup node
-                                logging.debug('updating node {} data'.format(nde))
-                                nde.updateISYdrivers()
+                    for nde in nodes:
+                        if nde.address != 'controller':  # but not the setup node
+                            logging.debug('updating node {} data'.format(nde))
+                            nde.updateISYdrivers()
                 except Exception as e:
                     logging.error('Exeption occcured : {}'.format(e))
             finally:
@@ -651,10 +667,13 @@ class NetatmoController(udi_interface.Node, NetatmoWatchdogMixin):
             try:
                 if not self.home_ids and self._recover_homes_if_needed():
                     nodes = self.poly.nodes()
+                updated_any = False
                 for home in self.homes_list:
-                    self.myNetatmo.update_weather_info_cloud(home)
-                    self.myNetatmo.update_weather_info_instant(home)
-                if self.homes_list:
+                    if self.myNetatmo.update_weather_info_cloud(home):
+                        updated_any = True
+                    if self.myNetatmo.update_weather_info_instant(home):
+                        updated_any = True
+                if updated_any:
                     self.node.setDriver('GV28', int(time.time()), True, True, 151)
                 for nde in nodes:
                     if nde.address != 'controller':  # but not the setup node

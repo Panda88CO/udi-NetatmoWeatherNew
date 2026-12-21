@@ -62,7 +62,6 @@ class udiN_WeatherIndoor(udi_interface.Node):
             {'driver' : 'GV3', 'value': 0,  'uom': self.temp_uom}, 
             {'driver' : 'GV4', 'value': 0,  'uom': self.temp_uom}, 
             {'driver' : 'GV5', 'value': 99,  'uom': 25}, 
-            {'driver' : 'GV6', 'value': 0,  'uom': 44}, 
             {'driver' : 'GV7', 'value': 99,  'uom': 25}, 
             {'driver' : 'GV8', 'value': 99,  'uom': 25},
             {'driver' : 'GV9', 'value': 0,  'uom': 151},
@@ -192,8 +191,6 @@ class udiN_WeatherIndoor(udi_interface.Node):
                 temp_trend = self.weather.get_temp_trend(self.module)
                 self.node.setDriver('GV5', self.trend2ISY(temp_trend))
 
-                self.node.setDriver('GV6', self.weather.get_time_since_time_stamp_min(self.module), True, False, 44)
-
                 bat_state, bat_lvl = self.weather.get_battery_info(self.module)
                 self.node.setDriver('GV7', self.battery2ISY(bat_state), True, False, 25)
                 rf1, rf2 = self.weather.get_rf_info(self.module)
@@ -209,10 +206,8 @@ class udiN_WeatherIndoor(udi_interface.Node):
                 self.node.setDriver('CO2LVL', 0, True, False, 54)
                 self.node.setDriver('CLIHUM', 0, True, False, 51)
                 self.node.setDriver('GV5', 99, True, False, 25)
-                self.node.setDriver('GV6', 0, True, False, 44)
                 self.node.setDriver('GV7', 99, True, False, 25)
                 self.node.setDriver('GV8', 99, True, False, 25)
-                self.node.setDriver('GV9', 0, True, False, 151)
                 self.node.setDriver('ST', 0) 
                 #self.node.setDriver('ERR', 1)                     
 

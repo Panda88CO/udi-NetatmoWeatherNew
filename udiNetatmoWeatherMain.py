@@ -96,7 +96,6 @@ class udiNetatmoWeatherMain(udi_interface.Node):
             {'driver' : 'GV7', 'value': 0,  'uom': self.temp_uom}, 
             {'driver' : 'GV8', 'value': 99,  'uom': 25}, 
             #{'driver' : 'GV9', 'value': 0,  'uom': 25}, 
-            {'driver' : 'GV10', 'value': 0,  'uom': 44},
             {'driver' : 'GV11', 'value': 99,  'uom': 25},
             {'driver' : 'GV12', 'value': 0,  'uom': 151},
             {'driver' : 'ST', 'value': 0,  'uom': 2}, 
@@ -277,7 +276,6 @@ class udiNetatmoWeatherMain(udi_interface.Node):
                 temp_trend = self.weather.get_temp_trend(self.module)
                 self.node.setDriver('GV8', self.trend2ISY(temp_trend))
 
-                self.node.setDriver('GV10', self.weather.get_time_since_time_stamp_min(self.module), True, False, 44)
                 rf1, rf2 = self.weather.get_rf_info(self.module)
                 self.node.setDriver('GV11', self.rfstate2ISY(rf1))
                 ts = self.weather.get_time_stamp(self.module)
@@ -294,9 +292,7 @@ class udiNetatmoWeatherMain(udi_interface.Node):
                 self.node.setDriver('GV5', 0, True, False, 117)
                 self.node.setDriver('GV8', 99, True, False, 25)
                 #self.node.setDriver('GV9', 99, True, False, 25)
-                self.node.setDriver('GV10', 0, True, False, 44)
                 self.node.setDriver('GV11', 99, True, False, 25)
-                self.node.setDriver('GV12', 0, True, False, 151)
                 self.node.setDriver('ST', 0) 
                 #self.node.setDriver('ERR', 1)                     
 

@@ -37,9 +37,9 @@ Because Netatmo sends real-time sensor events to your eISY/Polisy via the Univer
 The settings and drivers for this node are:
 
 #### Short Poll
-   * Sends a heartbeat (`DON`/`DOF`) and updates local drivers (such as `Time since measurement`). Real-time measurements are received via Netatmo webhooks (with automatic fallback to `/homestatus` if webhooks are not active). Default is 5 minutes.
+   * Unused. The `DON`/`DOF` heartbeat and internal `Time since measurement` drivers have been removed; compare the `Last Update` (`uom 151`) timestamp externally to detect stale data or a lost connection.
 #### Long Poll
-   * Refreshes OAuth tokens and queries Netatmo cloud summary data (such as daily min/max temperatures, max wind, and trends). Default is 30 minutes.
+   * Refreshes OAuth tokens and Netatmo cloud summary data (`/getstationsdata` for daily min/max temperatures, max wind, and trends), refreshes controller online status (`ST`), and falls back to `/homestatus` when webhooks are inactive or have not delivered data within `max(longPoll - 60, 600)` seconds. Default is 30 minutes.
 
 #### Connection Status (`GV29`)
    * Reports `1` when real-time Netatmo webhook delivery is connected and active; reports `0` when operating in polling fallback mode.
@@ -48,7 +48,7 @@ The settings and drivers for this node are:
    * Result of the portal loopback self-test (`0: None`, `1: Testing`, `2: Success`, `3: Timeout`, `4: Failure`).
 
 #### Last Update (`uom 151`)
-   * Unix timestamp of the most recent weather telemetry received (present on Controller `GV28` and all sensor nodes).
+   * Unix timestamp of the most recent valid weather telemetry or successful API communication (present on Controller `GV28` and all sensor nodes). Preserved when a module goes offline or disconnects so elapsed time since the last update can be calculated externally.
 
 #### clientID (Optional)
    * Your Netatmo App Client ID (optional if configured in PG3 OAuth Configuration)

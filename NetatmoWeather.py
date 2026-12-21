@@ -46,21 +46,22 @@ class NetatmoWeather (NetatmoCloud):
             tmp = self.get_modules(home_id)
             logging.debug('tmp = {}'.format(tmp))
             if not tmp:
-                return {}
-            self.cloud_data[home_id] = {
+                return False
+            home_cloud = {
                 'MAIN': {},
                 'INDOOR': {},
                 'OUTDOOR': {},
                 'RAIN': {},
                 'WIND': {}
             }
+            got_data = False
             for dev_id in tmp:
                 if tmp[dev_id]['type'] in self.MAIN_modules:
                     dev_id_str = urllib.parse.quote_plus(dev_id)
                     api_str = '/getstationsdata?device_id=' + str(dev_id_str) + '&get_favorites=false'
                     temp_data = self._callApi('GET', api_str)
                     logging.debug('dev Id {}, data: {} '.format(dev_id, temp_data))
-                    if temp_data and 'status' in temp_data and temp_data['status'] == 'ok':
+                    if temp_data and isinstance(temp_data, dict) and temp_data.get('status') == 'ok':
                         devices = temp_data.get('body', {}).get('devices', [])
                         if not devices:
                             continue
@@ -78,8 +79,8 @@ class NetatmoWeather (NetatmoCloud):
                             main_entry['data_type'] = device_data['data_type']
                         if 'wifi_status' in device_data and 'wifi_strength' not in main_entry:
                             main_entry['wifi_strength'] = device_data['wifi_status']
-                        self.cloud_data[home_id]['MAIN'][dev_id] = main_entry
-                        logging.debug('past main {}'.format(self.cloud_data))
+                        home_cloud['MAIN'][dev_id] = main_entry
+                        logging.debug('past main {}'.format(home_cloud))
                         for mod in device_data.get('modules', []):
                             mod_type = self.module_type(mod.get('type'))
                             if not mod_type:
@@ -87,7 +88,7 @@ class NetatmoWeather (NetatmoCloud):
                             mod_id = mod.get('_id') or mod.get('id')
                             if not mod_id:
                                 continue
-                            logging.debug('{} {}c data {}, mod  {}'.format(mod_type, mod_id, self.cloud_data, mod))
+                            logging.debug('{} {}c data {}, mod  {}'.format(mod_type, mod_id, home_cloud, mod))
                             mod_entry = {}
                             if 'dashboard_data' in mod:
                                 mod_entry.update(mod['dashboard_data'])
@@ -101,13 +102,16 @@ class NetatmoWeather (NetatmoCloud):
                                 mod_entry['rf_strength'] = mod['rf_status']
                             if 'battery_vp' in mod and 'battery_level' not in mod_entry:
                                 mod_entry['battery_level'] = mod['battery_vp']
-                            self.cloud_data[home_id][mod_type][mod_id] = mod_entry
-                        logging.debug('data before merge: {}'.format(self.cloud_data))
-                        self.merge_data(home_id)
-            return self.cloud_data
+                            home_cloud[mod_type][mod_id] = mod_entry
+                        got_data = True
+            if got_data:
+                self.cloud_data[home_id] = home_cloud
+                logging.debug('data before merge: {}'.format(self.cloud_data))
+                self.merge_data(home_id)
+            return got_data
         except Exception as e:
             logging.error('update_weather_info_cloud failed : {}'.format(e))
-            return {}
+            return False
 
     def module_type(self, type):
         if type in self.MAIN_modules:
@@ -132,16 +136,23 @@ class NetatmoWeather (NetatmoCloud):
     def update_weather_info_instant(self, home_id):
         '''Polls latest data - within 10 sec '''
         logging.debug('update_weather_info_instant')
-        tmp = self.get_home_status(home_id)
-        self._ensure_instant_home(home_id)
-        if tmp and 'modules' in tmp:
-            for module in tmp['modules']:
-                mod_info = tmp['modules'][module]
-                mod_type = self.module_type(mod_info.get('type'))
-                if mod_type:
-                    self.instant_data[home_id][mod_type][module] = mod_info
-        self.merge_data(home_id)
-        return self.instant_data
+        try:
+            tmp = self.get_home_status(home_id)
+            self._ensure_instant_home(home_id)
+            got_data = False
+            if isinstance(tmp, dict) and tmp.get('modules'):
+                for module in tmp['modules']:
+                    mod_info = tmp['modules'][module]
+                    mod_type = self.module_type(mod_info.get('type'))
+                    if mod_type:
+                        self.instant_data[home_id][mod_type][module] = mod_info
+                        got_data = True
+            if got_data:
+                self.merge_data(home_id)
+            return got_data
+        except Exception as e:
+            logging.error('update_weather_info_instant failed : {}'.format(e))
+            return False
 
     def _resolve_home_and_type(self, mod_id, home_id=None, raw_type=None):
         resolved_home = home_id

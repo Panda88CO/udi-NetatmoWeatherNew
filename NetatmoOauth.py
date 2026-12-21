@@ -1040,14 +1040,14 @@ class NetatmoWatchdogMixin:
         self._active_op_name = None
         self._last_pg3_activity_ts = time.monotonic()
 
-    def _get_pg3_short_poll(self) -> int:
+    def _get_pg3_long_poll(self) -> int:
         try:
             config = self.poly.getConfig()
-            if isinstance(config, dict) and config.get("shortPoll") is not None:
-                return int(config["shortPoll"])
+            if isinstance(config, dict) and config.get("longPoll") is not None:
+                return int(config["longPoll"])
         except Exception:
             pass
-        return 300
+        return 1800
 
     def _get_watchdog_timeout_override(self):
         params = getattr(getattr(self, "myNetatmo", None), "customParameters", None)
@@ -1069,10 +1069,10 @@ class NetatmoWatchdogMixin:
         override = self._get_watchdog_timeout_override()
         if override is not None:
             return 0.0 if override <= 0 else float(override)
-        short_poll = self._get_pg3_short_poll()
-        if short_poll <= 0:
+        long_poll = self._get_pg3_long_poll()
+        if long_poll <= 0:
             return 0.0
-        return float(max(3 * short_poll, 900))
+        return float(max(2 * long_poll, 1800))
 
     def _load_watchdog_restarts(self, now_wall: float = None) -> list:
         if now_wall is None:
@@ -1161,7 +1161,7 @@ class NetatmoWatchdogMixin:
                 elapsed = int(now_mono - worker_ts)
                 return f"Webhook worker thread unresponsive for {elapsed}s"
 
-        # 3. Missed PG3x polls (uses dynamic shortPoll; webhooks are bonus positive signal only)
+        # 3. Missed PG3x polls (uses dynamic longPoll; webhooks are bonus positive signal only)
         missed_poll_timeout = self._get_missed_poll_timeout()
         if missed_poll_timeout > 0 and (
             now_mono - self._last_pg3_activity_ts

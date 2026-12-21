@@ -49,7 +49,6 @@ class udiN_WeatherRain(udi_interface.Node):
             {'driver' : 'GV0', 'value': 0,  'uom':82}, 
             {'driver' : 'GV1', 'value': 0,  'uom':82}, 
             {'driver' : 'GV2', 'value': 0,  'uom':82}, 
-            {'driver' : 'GV3', 'value': 0,  'uom':44}, 
             {'driver' : 'GV4', 'value': 99,  'uom':25}, 
             {'driver' : 'GV5', 'value': 99,  'uom':25}, 
             {'driver' : 'GV6', 'value': 0,  'uom':151},
@@ -169,8 +168,6 @@ class udiN_WeatherRain(udi_interface.Node):
                 if rain_24h is not None:
                     self.node.setDriver('GV2', rain_24h, True, False, 82)
 
-                self.node.setDriver('GV3', self.weather.get_time_since_time_stamp_min(self.module), True, False, 44)
-
                 bat_state, bat_lvl = self.weather.get_battery_info(self.module)
                 self.node.setDriver('GV4', self.battery2ISY(bat_state), True, False, 25)
                 rf1, rf2 = self.weather.get_rf_info(self.module)
@@ -182,10 +179,8 @@ class udiN_WeatherRain(udi_interface.Node):
                 self.node.setDriver('GV0', 0, True, False, 82)
                 self.node.setDriver('GV1', 0, True, False, 82)
                 self.node.setDriver('GV2', 0, True, False, 82)
-                self.node.setDriver('GV3', 0, True, False, 44)
                 self.node.setDriver('GV4', 99, True, False, 25)
                 self.node.setDriver('GV5', 99, True, False, 25)
-                self.node.setDriver('GV6', 0, True, False, 151)
                 self.node.setDriver('ST', 0)
                 #self.node.setDriver('ERR', 1)
 
