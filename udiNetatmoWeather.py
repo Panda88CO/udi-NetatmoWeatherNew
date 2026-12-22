@@ -33,7 +33,7 @@ from NetatmoOauth import NetatmoWatchdogMixin
 from NetatmoWeather import NetatmoWeather
 from udiNetatmoWeatherMain import udiNetatmoWeatherMain
 
-version = '1.2.1'
+version = '1.2.2'
 
 
 class NetatmoController(udi_interface.Node, NetatmoWatchdogMixin):

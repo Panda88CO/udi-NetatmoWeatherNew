@@ -71,6 +71,12 @@ The settings and drivers for this node are:
 # Release Notes
 Code originally based on the NetatmoWeather node server and updated for OAuth2 and Netatmo Webhooks.
 
+- 1.2.2 12/22/2026
+   - Gated `/homestatus` polling (`update_weather_info_instant`) so it only runs as a fallback when webhooks are inactive or have not delivered data within `max(longPoll - 60, 600)` seconds
+   - Updated `update_weather_info_cloud()` and `update_weather_info_instant()` to return success booleans and preserve cached cloud data on errors, so controller `GV28` (`Last Update`) only advances on actual successful Netatmo communication
+   - Preserved per-module `Last Update` (`uom 151`) timestamps when modules go offline so elapsed time can be calculated externally
+   - Removed the internal `Time since measurement` driver (`TIMESTAMP` editor and `GV10`/`GV6`/`GV5`/`GV3`) while keeping remaining `GV` IDs unchanged
+   - Dropped `shortPoll` processing and `DON`/`DOF` heartbeat, and switched `NetatmoWatchdogMixin`'s missed-poll timeout to `max(2 * longPoll, 1800)`
 - 1.2.1 12/20/2026
    - Fixed Netatmo webhook registration when an old/different webhook URL is already registered (replaces mismatched URL via `PUT /webhooks/v1/` or drop + re-register instead of treating `HTTP 409` as success, and checks exact URL match during `webhook_test`)
    - Added early return on successful `DELETE /webhooks/v1/` and graceful HTTP `406` handling in `drop_webhook()`
